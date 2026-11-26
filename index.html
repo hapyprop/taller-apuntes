@@ -67,7 +67,15 @@
     async delete(id){ if (!idb) return {}; await tx("readwrite", st => st.delete(id)); const u = urls.get(id); if (u) URL.revokeObjectURL(u); urls.delete(id); return {}; },
     async list(){ return { assets: [...urls.keys()].map(id => ({ id, url: urls.get(id) })), usage: {} }; }
   };
-  const downloads = { async save({ filename, data }){ const blob = data instanceof Blob ? data : new Blob([data]); const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = filename; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); } };
+  const downloads = { async save({ filename, data }){ const blob = data instanceof Blob ? data : new Blob([data]);
+    try {
+      const file = new File([blob], filename, { type: blob.type || "application/octet-stream" });
+      if (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent) && navigator.canShare && navigator.canShare({ files: [file] })) {
+        try { await navigator.share({ files: [file], title: filename }); return; }
+        catch (e) { if (e && e.name === "AbortError") throw { code: "declined" }; }
+      }
+    } catch (e) { if (e && e.code === "declined") throw e; }
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = filename; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); } };
 
   window.claude = { use: async name => {
     if (name === "db") { await ready; return db; }
@@ -536,6 +544,9 @@ button,.btn,.chip,.item,.opt,.ph{touch-action:manipulation}
 .lb-stage img.noanim{transition:none}
 .lb-stage img.from-r{transform:translateX(40px)}.lb-stage img.from-l{transform:translateX(-40px)}
 .lb-stage img.from-r.in,.lb-stage img.from-l.in{transform:none}
+/* resumen de fotos */
+.sumout{min-height:0!important;max-height:60vh;overflow:auto;margin-top:8px}
+#pdfAllBtn{align-self:flex-start}
 /* ficha manual */
 details.manual{border-radius:14px;background:var(--fill);padding:0 12px}
 details.manual summary{cursor:pointer;padding:10px 0;font-weight:600;font-size:.88rem}
@@ -586,6 +597,7 @@ html:not(.standalone) [data-standalone]{display:none!important}
     <div class="subj-head"><span class="ai-lbl">Asignaturas</span><button class="btn ghost" id="subjBtn" type="button">Editar</button></div>
     <div class="chips" id="chips"></div>
     <div class="list" id="list"><div class="empty">Cargando tus apuntes…</div></div>
+    <button class="btn" id="pdfAllBtn" type="button" hidden>Descargar todo en PDF</button>
 
     <details class="tool" id="ohmTool">
       <summary>Calculadora Ohm · Potencia</summary>
@@ -659,6 +671,7 @@ html:not(.standalone) [data-standalone]{display:none!important}
         <div class="foot">
           <span class="sp" id="saved">—</span>
           <span class="dict-live" id="dictLive" hidden></span>
+          <button class="btn ghost" id="pdfBtn" type="button">Descargar PDF</button>
           <button class="btn ghost" id="pinBtn" type="button">Fijar arriba</button>
           <span id="confirmDel" hidden>¿Borrar este apunte? <button class="btn danger" id="delYes" type="button">Sí, borrar</button> <button class="btn ghost" id="delNo" type="button">No</button></span>
           <button class="btn ghost danger" id="delBtn" type="button">Borrar apunte</button>
@@ -672,12 +685,14 @@ html:not(.standalone) [data-standalone]{display:none!important}
   <div class="gal-bar">
     <input class="search" id="psearch" type="search" placeholder="Buscar por descripción…" aria-label="Buscar fotos">
     <div class="chips" id="pchips"></div>
+    <button class="btn primary" id="modSum" type="button" data-claude hidden>Resumir estas fotos</button>
   </div>
   <div class="selbar" id="selbar" hidden>
     <strong id="selCount">0 seleccionadas</strong>
     <input id="selModule" list="modules" placeholder="Asignar módulo…" aria-label="Módulo para las seleccionadas">
     <button class="btn" id="selApply" type="button">Asignar</button>
     <span id="selConfirm" hidden>¿Borrar? <button class="btn" id="selDelYes" type="button">Sí, borrar</button></span>
+    <button class="btn" id="selSum" type="button" data-claude>Resumir con Claude</button>
     <button class="btn" id="selDel" type="button">Borrar</button>
     <button class="btn" id="selCancel" type="button">Cancelar</button>
   </div>
@@ -854,6 +869,7 @@ html:not(.standalone) [data-standalone]{display:none!important}
   </aside>
 </div>
 
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script>
 const MODULES = [
   "Motores","Sistemas auxiliares del motor","Circuitos de fluidos. Suspensión y dirección",
@@ -912,7 +928,7 @@ function renderChips(){
   }));
 }
 function renderList(){
-  renderChips();
+  renderChips(); updatePdfAll();
   const q = state.q.trim().toLowerCase();
   const items = sorted().filter(n => (state.filter==="Todos"||n.module===state.filter) &&
     (!q || (n.title+" "+n.module+" "+n.body).toLowerCase().includes(q)));
@@ -1332,7 +1348,7 @@ function renderGallery(){
     grid.append(b);
   });
   if(h) h.querySelector("small").textContent=count+(count===1?" foto":" fotos");
-  updateSelBar();
+  updateSelBar(); updateModSum();
 }
 function toggleSel(id){ P.sel.has(id)?P.sel.delete(id):P.sel.add(id); renderGallery(); }
 function updateSelBar(){
@@ -1616,7 +1632,7 @@ $("mcForm").addEventListener("submit",e=>{
 
 const RUN = { mode:null, queue:[], i:0, flipped:false, ok:0, timer:null, end:0, answers:[], exam:null, subject:"" };
 function openRun(title){ $("runTitle").textContent=title; $("runInfo").textContent=""; $("runInfo").classList.remove("low"); $("runSheet").hidden=false; }
-function closeRun(){ clearInterval(RUN.timer); RUN.mode=null; stopSpeak(); hideAnimated($("runSheet"),renderStudy); }
+function closeRun(){ RUN.ctl?.abort(); RUN.ctl=null; clearInterval(RUN.timer); RUN.mode=null; stopSpeak(); hideAnimated($("runSheet"),renderStudy); }
 $("runClose").onclick=closeRun;
 function startFlash(subject, all){
   let q = all ? cardsOf(subject) : dueCards(subject);
@@ -1892,14 +1908,158 @@ TOOLS.push({ name:"ver_calendario", description:"Devuelve los próximos exámene
   execute(){ act("Mirando tu calendario…"); return {hoy:todayISO(),eventos:[...ST.events.values()].filter(e=>daysTo(e.date)>=0).sort((a,b)=>a.date.localeCompare(b.date)).map(e=>({titulo:e.title,tipo:e.type,asignatura:e.subject,fecha:e.date}))}; } });
 
 
+/* ---------- PDF ---------- */
+const PDF_MAP = { "Ω":"ohm","→":"->","←":"<-","⇒":"=>","≈":"aprox.","≤":"<=","≥":">=","≠":"!=","π":"pi","√":"raiz de ","Δ":"Delta ","ρ":"rho","μ":"u","α":"alfa","β":"beta","θ":"theta","λ":"lambda","η":"eta","ω":"omega","∑":"suma","×":"x","−":"-","‘":"'","’":"'","“":"\"","”":"\"","…":"...","•":"-","✓":"(ok)","✕":"x" };
+function pdfSafe(t){
+  return String(t||"").replace(/[^\x00-\xFF€–—]/g, ch => PDF_MAP[ch] ?? (ch.normalize("NFD").replace(/[̀-ͯ]/g,"").replace(/[^\x00-\xFF]/g,"") ));
+}
+function pdfRuns(text){
+  return String(text).split(/(\*\*[^*]+\*\*|`[^`]+`)/).filter(Boolean).map(seg =>
+    seg.startsWith("**") ? {t:seg.slice(2,-2),b:true} : seg.startsWith("`") ? {t:seg.slice(1,-1),c:true} : {t:seg});
+}
+function makePDF(docTitle, items){
+  if(!window.jspdf?.jsPDF) throw new Error("No se pudo cargar el generador de PDF. Comprueba la conexión.");
+  const doc = new window.jspdf.jsPDF({unit:"mm", format:"a4"});
+  const W=210, H=297, M=18, CW=W-2*M; let y=M;
+  const PT=0.3528;
+  const ink=[22,24,29], muted=[107,112,128], blue=[10,110,230], codeC=[150,40,60];
+  const newPage=()=>{ doc.addPage(); y=M; };
+  const ensure=h=>{ if(y+h>H-M-6) newPage(); };
+  function font(r, size, base){ doc.setFont(r.c?"courier":"helvetica", r.c?"normal":(r.b||base.bold)?(base.italic?"bolditalic":"bold"):(base.italic?"italic":"normal")); doc.setFontSize(r.c?size*0.95:size); doc.setTextColor(...(r.c?codeC:base.color||ink)); }
+  function para(text, o={}){
+    const size=o.size||10.5, lh=size*PT*1.45, indent=o.indent||0, start=M+indent;
+    const toks=[]; pdfRuns(pdfSafe(text)).forEach(r=>r.t.split(/(\s+)/).forEach(w=>{ if(w) toks.push({...r,t:w}); }));
+    ensure(lh); let x=start; let lineStart=true;
+    if(o.bullet){ doc.setFillColor(...(o.color||ink)); doc.circle(start-3, y+lh*0.42, 0.65, "F"); }
+    if(o.number){ doc.setFont("helvetica","bold"); doc.setFontSize(size); doc.setTextColor(...ink); doc.text(o.number, start-5.5, y, {baseline:"top"}); }
+    for(const tk of toks){
+      font(tk,size,o); const ws=/^\s+$/.test(tk.t);
+      if(ws && lineStart) continue;
+      let w=doc.getTextWidth(tk.t);
+      if(!ws && x+w>M+CW && !lineStart){ y+=lh; ensure(lh); x=start; lineStart=true; }
+      if(ws && x+w>M+CW) continue;
+      // palabra más larga que la línea: partir
+      if(!ws && w>CW-indent){ let chunk=""; for(const ch of tk.t){ if(doc.getTextWidth(chunk+ch)>CW-indent){ doc.text(chunk,x,y,{baseline:"top"}); y+=lh; ensure(lh); x=start; chunk=""; } chunk+=ch; } tk.t=chunk; w=doc.getTextWidth(chunk); }
+      doc.text(tk.t, x, y, {baseline:"top"}); x+=w; lineStart=false;
+    }
+    y+=lh + (o.after ?? 1.2);
+  }
+  // cabecera del documento
+  doc.setFont("helvetica","bold"); doc.setFontSize(9); doc.setTextColor(...blue);
+  doc.text("TALLER DE APUNTES", M, y, {baseline:"top"});
+  doc.setFont("helvetica","normal"); doc.setTextColor(...muted);
+  doc.text(pdfSafe(new Date().toLocaleDateString("es-ES",{day:"numeric",month:"long",year:"numeric"})), W-M, y, {baseline:"top", align:"right"});
+  y+=7;
+  if(docTitle && items.length>1){ para(docTitle,{size:22,bold:true,after:4}); }
+  items.forEach((it,idx)=>{
+    if(idx>0){ ensure(30); y+=4; doc.setDrawColor(220,222,230); doc.setLineWidth(0.3); doc.line(M,y,W-M,y); y+=6; }
+    para(it.title||"Sin título",{size:17,bold:true,after:0.5});
+    if(it.module) para(it.module,{size:9.5,color:muted,after:3});
+    let num=0;
+    for(const raw of String(it.body||"").split(/\r?\n/)){
+      const l=raw.trimEnd(); let m;
+      if(!l.trim()){ y+=1.6; num=0; continue; }
+      if((m=l.match(/^#\s+(.*)/))){ y+=2; para(m[1],{size:14,bold:true,after:1.5}); continue; }
+      if((m=l.match(/^##\s+(.*)/))){ y+=1.8; ensure(14); para(m[1],{size:12.5,bold:true,color:blue,after:1.2}); continue; }
+      if((m=l.match(/^###\s+(.*)/))){ y+=1; para(m[1],{size:11,bold:true,after:1}); continue; }
+      if((m=l.match(/^\s*[-*•]\s+(.*)/))){ para(m[1],{indent:6,bullet:true,after:0.8}); continue; }
+      if((m=l.match(/^\s*(\d+)[.)]\s+(.*)/))){ para(m[2],{indent:7,number:m[1]+".",after:0.8}); continue; }
+      if((m=l.match(/^>\s?(.*)/))){ para(m[1],{indent:4,italic:true,color:muted}); continue; }
+      para(l);
+    }
+  });
+  const n=doc.getNumberOfPages();
+  for(let i=1;i<=n;i++){ doc.setPage(i); doc.setFont("helvetica","normal"); doc.setFontSize(8); doc.setTextColor(...muted);
+    doc.text(`${i} / ${n}`, W-M, H-10, {align:"right"}); doc.text(pdfSafe(docTitle||items[0]?.title||""), M, H-10); }
+  return doc.output("blob");
+}
+function fileSafe(s){ return (String(s||"apuntes").normalize("NFD").replace(/[̀-ͯ]/g,"").replace(/[^\w\- ]+/g,"").trim().replace(/\s+/g,"-").toLowerCase().slice(0,60)) || "apuntes"; }
+async function savePDF(title, items){
+  if(!downloads){ toast("Descargar no está disponible en esta vista"); return; }
+  let blob; try{ blob=makePDF(title, items); }catch(e){ toast(e.message||"No se pudo crear el PDF"); return; }
+  try{ await downloads.save({filename:fileSafe(title)+".pdf", data:blob}); }
+  catch(e){ if(e?.code!=="declined") toast("No se pudo descargar el PDF"); }
+}
+$("pdfBtn").onclick=()=>{ const n=state.notes.get(state.current); if(!n) return; savePDF(n.title||"Apunte",[{title:n.title,module:n.module,body:n.body}]); };
+$("pdfAllBtn").onclick=()=>{
+  const list=sorted().filter(n=>state.filter==="Todos"||n.module===state.filter);
+  if(!list.length) return;
+  const byMod=state.filter==="Todos" ? list.slice().sort((a,b)=>(a.module||"~").localeCompare(b.module||"~","es")||(a.title||"").localeCompare(b.title||"","es")) : list;
+  savePDF(state.filter==="Todos"?"Mis apuntes":state.filter, byMod.map(n=>({title:n.title,module:n.module,body:n.body})));
+};
+function updatePdfAll(){
+  const b=$("pdfAllBtn"); const n=sorted().filter(x=>state.filter==="Todos"||x.module===state.filter).length;
+  b.hidden=!n||!downloads; b.textContent = state.filter==="Todos" ? `Descargar todo en PDF (${n})` : `PDF de ${state.filter} (${n})`;
+}
+
+/* ---------- resumen explicativo de varias fotos ---------- */
+function photoBlob(p, max=1200){
+  return new Promise((res,rej)=>{ const im=new Image(); im.onload=()=>{ const s=Math.min(1,max/Math.max(im.naturalWidth,im.naturalHeight));
+    const cv=document.createElement("canvas"); cv.width=Math.round(im.naturalWidth*s); cv.height=Math.round(im.naturalHeight*s);
+    cv.getContext("2d").drawImage(im,0,0,cv.width,cv.height); cv.toBlob(b=>b?res(b):rej(new Error("imagen")),"image/jpeg",.82); };
+    im.onerror=()=>rej(new Error("No se pudo leer una foto")); im.src=photoSrc(p); });
+}
+async function summarizePhotos(list, subject){
+  if(!sample||!P.imgOK){ toast("Claude no puede ver fotos en esta vista"); return; }
+  if(!list.length){ toast("Elige alguna foto"); return; }
+  const lim=await sample.limits().catch(()=>null); const max=Math.max(1,Math.min(lim?.images?.maxCount||5,12));
+  const use=[...list].sort((a,b)=>(a.taken||0)-(b.taken||0)).slice(0,max);
+  RUN.mode="sum"; openRun("Resumen · "+(subject||"fotos"));
+  const body=$("runBody"); const note=el("p","hint",`Claude está mirando ${use.length} foto${use.length===1?"":"s"}${list.length>use.length?` (de ${list.length}; como máximo ${max} a la vez)`:""}…`);
+  const out=el("div","preview sumout"); const row=el("div","runbtns"); row.hidden=true;
+  body.replaceChildren(note,out,row);
+  RUN.ctl?.abort(); RUN.ctl=new AbortController(); const ctl=RUN.ctl;
+  try{
+    const blobs=[]; for(const p of use) blobs.push(await photoBlob(p));
+    const caps=use.map((p,i)=>`Foto ${i+1}: ${p.caption||"(sin descripción)"}`).join("\n");
+    const prompt=`Estas ${use.length} fotos son material de clase de un alumno de FP de Electromecánica${subject?`, del módulo "${subject}"`:""}: pueden ser la pizarra, apuntes a mano, páginas de libro, esquemas o piezas del taller.
+Escribe un RESUMEN EXPLICATIVO para estudiar todo ese contenido junto:
+- Primera línea: "# " y un título corto del tema.
+- Organízalo por temas con "## " en orden lógico (no foto por foto).
+- Explica cada concepto con palabras claras, como un buen profesor de taller; añade un ejemplo práctico cuando ayude.
+- Fórmulas entre \`comillas invertidas\` con sus unidades; si hay cálculos, un ejemplo con números.
+- Si hay esquemas o piezas, describe qué son y cómo funcionan.
+- Termina con "## Para el examen": 5-8 viñetas con lo imprescindible.
+- Si algo no se lee, pon [ilegible]. No inventes contenido que no esté en las fotos.
+Responde en español de España. Usa listas con "- " y **negrita** para lo clave.
+
+Descripciones del alumno:
+${caps}`;
+    const r=await sample(prompt,{images:blobs,signal:ctl.signal,onText:({text})=>{ note.hidden=true; out.innerHTML=md(text); }});
+    note.hidden=true; out.innerHTML=md(r.text);
+    const text=r.text.trim(); let lines=text.split("\n"); let title=`Resumen de ${subject||"fotos"}`;
+    if(/^#\s+/.test(lines[0])){ title=lines[0].replace(/^#\s+/,"").trim(); lines=lines.slice(1); }
+    const bodyTxt=lines.join("\n").trim();
+    let savedId=null;
+    row.replaceChildren(
+      btn("Guardar como apunte","primary",async ev=>{
+        if(savedId){ location.hash="apuntes"; closeRun(); openNote(savedId); return; }
+        const id=state.col?state.col.doc().id:"local-"+Date.now(), now=Date.now();
+        state.notes.set(id,{id,title,module:subject||"",body:bodyTxt,created:now,updated:now}); await save(id);
+        for(const p of use){ if(!p.noteId){ p.noteId=id; savePhoto(p); } }
+        savedId=id; ev.target.textContent="Abrir apunte"; renderList(); toast("Resumen guardado como apunte");
+      }),
+      btn("Descargar PDF","",()=>savePDF(title,[{title,module:subject,body:bodyTxt}]))
+    );
+    row.hidden=false;
+  }catch(e){
+    if(e?.name==="AbortError"||e?.code==="aborted") return;
+    note.hidden=false; note.textContent = e?.code==="not_granted"?"No has dado permiso para que Claude vea fotos.":e?.code==="rate_limited"?"Demasiadas peticiones. Espera un minuto.":"No se pudo hacer el resumen: "+(e?.message||"error");
+  }
+}
+$("selSum").onclick=()=>{ const list=[...P.sel].map(id=>P.photos.get(id)).filter(Boolean); const mods=[...new Set(list.map(p=>p.module).filter(Boolean))];
+  P.sel.clear(); renderGallery(); summarizePhotos(list, mods.length===1?mods[0]:(P.filter!=="Todos"?P.filter:"")); };
+$("modSum").onclick=()=>summarizePhotos(P.view.slice(), P.filter);
+function updateModSum(){ const b=$("modSum"); b.hidden=!(P.filter!=="Todos"&&P.view.length&&P.imgOK); b.textContent=`Resumir las fotos de ${P.filter}`; }
+
 /* ---------- arranque ---------- */
 routeFromHash();
 (async()=>{
   const c = window.claude;
   if(!c?.use){ goLocal(); return; }
   c.use("sample").then(async s=>{ sample=s; renderChat(); if(!s){ $("aiLbl").textContent="Claude (no disponible):"; return; }
-    const lim=await s.limits?.().catch(()=>null); P.imgOK=!!lim?.images; });
-  c.use("downloads").then(d=>{ downloads=d; $("exportBtn").hidden=!d; });
+    const lim=await s.limits?.().catch(()=>null); P.imgOK=!!lim?.images; renderGallery(); });
+  c.use("downloads").then(d=>{ downloads=d; $("exportBtn").hidden=!d; updatePdfAll(); });
   c.use("assets").then(a=>{ P.assets=a; P.assetsDone=true; renderGallery(); renderStrip(); });
   c.use("dictation").then(setupDictation);
   c.use("tts").then(setupTTS);
