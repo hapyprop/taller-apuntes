@@ -1914,8 +1914,8 @@ function pdfSafe(t){
   return String(t||"").replace(/[^\x00-\xFF€–—]/g, ch => PDF_MAP[ch] ?? (ch.normalize("NFD").replace(/[̀-ͯ]/g,"").replace(/[^\x00-\xFF]/g,"") ));
 }
 function pdfRuns(text){
-  return String(text).split(/(\*\*[^*]+\*\*|`[^`]+`)/).filter(Boolean).map(seg =>
-    seg.startsWith("**") ? {t:seg.slice(2,-2),b:true} : seg.startsWith("`") ? {t:seg.slice(1,-1),c:true} : {t:seg});
+  return String(text).split(/(\*\*[^*]+\*\*|`[^`]+`|\*[^*\s][^*]*\*)/).filter(Boolean).map(seg =>
+    seg.startsWith("**") ? {t:seg.slice(2,-2),b:true} : seg.startsWith("`") ? {t:seg.slice(1,-1),c:true} : (seg.length>2&&seg.startsWith("*")&&seg.endsWith("*")) ? {t:seg.slice(1,-1),i:true} : {t:seg});
 }
 function makePDF(docTitle, items){
   if(!window.jspdf?.jsPDF) throw new Error("No se pudo cargar el generador de PDF. Comprueba la conexión.");
@@ -1925,7 +1925,7 @@ function makePDF(docTitle, items){
   const ink=[22,24,29], muted=[107,112,128], blue=[10,110,230], codeC=[150,40,60];
   const newPage=()=>{ doc.addPage(); y=M; };
   const ensure=h=>{ if(y+h>H-M-6) newPage(); };
-  function font(r, size, base){ doc.setFont(r.c?"courier":"helvetica", r.c?"normal":(r.b||base.bold)?(base.italic?"bolditalic":"bold"):(base.italic?"italic":"normal")); doc.setFontSize(r.c?size*0.95:size); doc.setTextColor(...(r.c?codeC:base.color||ink)); }
+  function font(r, size, base){ doc.setFont(r.c?"courier":"helvetica", r.c?"normal":(r.b||base.bold)?((r.i||base.italic)?"bolditalic":"bold"):((r.i||base.italic)?"italic":"normal")); doc.setFontSize(r.c?size*0.95:size); doc.setTextColor(...(r.c?codeC:base.color||ink)); }
   function para(text, o={}){
     const size=o.size||10.5, lh=size*PT*1.45, indent=o.indent||0, start=M+indent;
     const toks=[]; pdfRuns(pdfSafe(text)).forEach(r=>r.t.split(/(\s+)/).forEach(w=>{ if(w) toks.push({...r,t:w}); }));
